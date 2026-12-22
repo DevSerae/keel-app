@@ -532,3 +532,25 @@ tr.row-t { display: table-row; } tr.row-t:hover td { background: var(--s2); }
 .upd-new small { color: var(--t3); }
 .upd-notes { white-space: pre-wrap; font: 12px/1.5 var(--font-mono, ui-monospace, monospace); color: var(--t2); background: var(--bg); border: 1px solid var(--b); border-radius: 8px; padding: 10px 12px; margin: 10px 0 0; max-height: 260px; overflow: auto; }
 .upd-log { white-space: pre-wrap; font: 11.5px/1.5 var(--font-mono, ui-monospace, monospace); color: var(--t2); margin: 0; padding: 10px 16px 14px; max-height: 320px; overflow: auto; }
+
+/* small screens: the sidebar keeps the main pages and folds the rest behind "More",
+   so the chat list gets the room; the chat header keeps the title visible */
+.sb-list { overflow: auto; flex: 1; min-height: 0; margin: 0 -4px; padding: 0 4px; }
+.nav .nav-tog { display: none; }
+.nav-tog em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 62%; }
+@media (max-width: 900px), (max-height: 640px) {
+  .nav .nav-tog { display: flex; color: var(--t3); }
+  .nav a.nav-x { display: none; }
+}
+@media (max-width: 900px) {
+  .hd { overflow: hidden; }
+  .hd > * { flex: none; }
+  .hd > .crumb { flex: 1 1 auto; min-width: 48px; }
+}
+@media (max-width: 700px) {
+  .hd .pill { padding: 5px; }
+  .hd .pill-t { display: none; }
+  .u-chip { gap: 6px; padding: 3px 7px; }
+  .u-chip .u-c-l { display: none; }
+  .u-chip .u-mini { width: 14px; }
+}

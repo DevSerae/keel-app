@@ -116,13 +116,13 @@ export function ChatView({ id }: { id: string }) {
         <header className="hd">
           {!sidebar && <button className="ib" onClick={() => ui({ sidebar: true })}><PanelLeft /></button>}
           <div className="crumb">
-            {project && <><a href="/" onClick={(e) => { e.preventDefault(); ui({ projectId: project.id }); navigate('/'); }} style={{ color: 'inherit' }}>{project.name}</a> / </>}
+            {project && <span className="m-hide"><a href="/" onClick={(e) => { e.preventDefault(); ui({ projectId: project.id }); navigate('/'); }} style={{ color: 'inherit' }}>{project.name}</a> / </span>}
             {chat.parent_id && <><a href={`/c/${chat.parent_id}`} onClick={linkClick(`/c/${chat.parent_id}`)} style={{ color: 'inherit' }}>parent</a> / </>}
             <b onDoubleClick={() => setDialog('rename')}>{chat.title}</b>
           </div>
-          {run?.status === 'running' && <span className="pill"><span className="d" />running</span>}
-          {run?.status === 'waiting' && <span className="pill warn"><span className="d" />needs you</span>}
-          {run?.status === 'limited' && <span className="pill warn"><span className="d" />limited</span>}
+          {run?.status === 'running' && <span className="pill" title="Running"><span className="d" /><span className="pill-t">running</span></span>}
+          {run?.status === 'waiting' && <span className="pill warn" title="Needs you"><span className="d" /><span className="pill-t">needs you</span></span>}
+          {run?.status === 'limited' && <span className="pill warn" title="Waiting for the plan limit to reset"><span className="d" /><span className="pill-t">limited</span></span>}
           {chat.goal && <span className="pill" title={chat.goal}><Target size={10} /> goal</span>}
           <UsageChip />
           <div className="r">

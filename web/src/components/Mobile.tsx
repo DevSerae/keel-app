@@ -21,16 +21,22 @@ function useKeyboardInset() {
     const vv = window.visualViewport;
     if (!vv) return;
     const root = document.documentElement;
+    // Only a focused text field brings up the keyboard. Without this check a zoomed page
+    // (pinch, or content wider than the screen) looks like a keyboard and shrinks the app.
+    const typing = () => { const a = document.activeElement as HTMLElement | null; return !!a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };
     const on = () => {
-      const kb = Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop));
+      const kb = typing() && Math.abs(vv.scale - 1) < 0.01 ? Math.max(0, Math.round(innerHeight - vv.height - vv.offsetTop)) : 0;
       root.style.setProperty('--kb', kb > 80 ? `${kb}px` : '0px');
       root.classList.toggle('kb-open', kb > 80);
       if (kb > 80 && scrollY) scrollTo(0, 0);
     };
     vv.addEventListener('resize', on);
     vv.addEventListener('scroll', on);
+    const later = () => setTimeout(on, 50);
+    document.addEventListener('focusin', later);
+    document.addEventListener('focusout', later);
     on();
-    return () => { vv.removeEventListener('resize', on); vv.removeEventListener('scroll', on); };
+    return () => { vv.removeEventListener('resize', on); vv.removeEventListener('scroll', on); document.removeEventListener('focusin', later); document.removeEventListener('focusout', later); };
   }, []);
 }
 

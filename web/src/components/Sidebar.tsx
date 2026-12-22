@@ -14,17 +14,19 @@ import { AddProject } from './AddProject';
 import { UsageMeter } from './UsageMeter';
 import { Avatar } from './Avatar';
 
+// `more`: on small screens these sit behind a "More" toggle so the chat list keeps its room.
 const NAV = [
   { to: '/', label: 'Chats', icon: MessageSquare },
   { to: '/agents', label: 'Agents', icon: Bot },
   { to: '/board', label: 'Board', icon: Kanban },
   { to: '/source', label: 'Source control', icon: GitBranch },
-  { to: '/files', label: 'Files', icon: FolderOpen },
-  { to: '/automations', label: 'Automations', icon: Workflow },
-  { to: '/memory', label: 'Memory', icon: Brain },
-  { to: '/terminal', label: 'Terminal', icon: SquareTerminal },
-  { to: '/settings', label: 'Settings', icon: Cog },
+  { to: '/files', label: 'Files', icon: FolderOpen, more: true },
+  { to: '/automations', label: 'Automations', icon: Workflow, more: true },
+  { to: '/memory', label: 'Memory', icon: Brain, more: true },
+  { to: '/terminal', label: 'Terminal', icon: SquareTerminal, more: true },
+  { to: '/settings', label: 'Settings', icon: Cog, more: true },
 ];
+const MORE_KEY = 'keel:nav-more';
 
 export function Sidebar() {
   const path = usePath();
@@ -46,6 +48,8 @@ export function Sidebar() {
   const [wsOpen, setWsOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [more, setMore] = useState(() => localStorage.getItem(MORE_KEY) === '1');
+  const toggleMore = () => setMore((m) => { localStorage.setItem(MORE_KEY, m ? '0' : '1'); return !m; });
 
   const { pinned, active, earlier, subsOf, grouped } = useMemo(() => {
     const now = Date.now();
@@ -106,14 +110,18 @@ export function Sidebar() {
           <Plus /> New chat <em>{comboLabel(keys?.newChat ?? 'mod+shift+o')}</em>
         </button>
         {NAV.map((n) => (
-          <a key={n.to} href={n.to} className={cx(path === n.to && 'on')} onClick={navTo(n.to)}>
+          <a key={n.to} href={n.to} className={cx(path === n.to && 'on', n.more && !more && path !== n.to && 'nav-x')} onClick={navTo(n.to)}>
             <n.icon /> {n.label}
             {n.to === '/agents' && <em>{Object.values(runs).filter((r) => r.status === 'running' || r.status === 'waiting').length || ''}</em>}
           </a>
         ))}
+        <button className="nav-tog" aria-expanded={more} onClick={toggleMore}>
+          <ChevronDown style={{ transform: more ? 'rotate(180deg)' : undefined, transition: 'transform .15s' }} /> {more ? 'Less' : 'More'}
+          {!more && <em>{NAV.filter((n) => n.more && n.to !== path).map((n) => n.label).join(', ')}</em>}
+        </button>
       </nav>
 
-      <div style={{ overflow: 'auto', flex: 1, margin: '0 -4px', padding: '0 4px' }}>
+      <div className="sb-list">
         {pinned.length > 0 && <><div className="sec">Pinned</div>{pinned.map((c) => chatRow(c))}</>}
         {active.length > 0 && <><div className="sec">Active</div>{active.map((c) => chatRow(c))}</>}
         {groups.filter((g) => grouped.get(g.id)?.length).map((g) => (

@@ -11,7 +11,7 @@ import { buildTools } from './tools';
 import { notify } from './notifications';
 import { recordUsage, spentToday } from './usage';
 import { memoryHint } from './memory';
-import { applyRateLimitEvent } from './planusage';
+import { applyRateLimitEvent, getPlanUsage, refreshPlanUsage } from './planusage';
 import { storeAttachments } from './attachments';
 
 // One Run = one Claude Code process (Agent SDK query with streaming input) for one chat.
@@ -87,6 +87,8 @@ export class Run {
   private turnUser: { uuid: string; before: string | null; prompt: string } | null = null;
   private firstTurn: boolean;
   limitResetAt: number | null = null;
+  /** Set by Stop: the error result Claude Code sends for an interrupted turn is shown as "Stopped", not as a failure. */
+  private stopping = false;
 
   constructor(private mgr: RunManager, public chat: ChatRow) {
     fs.mkdirSync(chat.cwd, { recursive: true });
@@ -199,6 +201,7 @@ export class Run {
         const info = (m as any).rate_limit_info ?? {};
         kvSet(`limit:${info.rateLimitType ?? 'five_hour'}`, { ...info, at: now() });
         if (info.status === 'rejected' && info.resetsAt) this.limitResetAt = info.resetsAt * (info.resetsAt < 1e12 ? 1000 : 1);
+        else if (info.status && info.status !== 'rejected') this.limitResetAt = null;
         bus.emit({ t: 'limits' });
         applyRateLimitEvent(info);
         return;
@@ -213,9 +216,12 @@ export class Run {
   private async onResult(m: any) {
     const chatId = this.chat.id;
     this.partial = [];
-    const errText: string = m.subtype === 'success' ? (m.is_error ? m.result : '') : (m.errors ?? []).join('\n');
+    const failed = m.is_error || m.subtype !== 'success';
+    const stopped = this.stopping && failed;
+    this.stopping = false;
+    const errText: string = stopped ? '' : m.subtype === 'success' ? (m.is_error ? m.result : '') : (m.errors ?? []).join('\n');
     insertMessage(chatId, 'result', {
-      subtype: m.subtype, is_error: m.is_error, result: m.subtype === 'success' ? m.result : errText, duration_ms: m.duration_ms,
+      subtype: m.subtype, is_error: stopped ? false : m.is_error, stopped: stopped || undefined, result: stopped ? '' : m.subtype === 'success' ? m.result : errText, duration_ms: m.duration_ms,
       num_turns: m.num_turns, cost: m.total_cost_usd, usage: m.usage, modelUsage: m.modelUsage, stop_reason: m.stop_reason,
     }, m.uuid);
     recordUsage(this.chat, m, now() - this.turnStart);
@@ -233,7 +239,7 @@ export class Run {
       });
     }
 
-    const limited = LIMIT_RE.test(errText) || (this.limitResetAt && this.limitResetAt > now());
+    const limited = !stopped && failed && (LIMIT_RE.test(errText) || (this.limitResetAt && this.limitResetAt > now()));
     if (limited) {
       const reset = this.limitResetAt ?? now() + 3600_000;
       db.query('UPDATE chats SET last_error = ?, updated = ? WHERE id = ?').run(`Usage limit reached. Resets ${new Date(reset).toISOString()}`, now(), chatId);
@@ -242,7 +248,7 @@ export class Run {
       notify({ title: 'Usage limit reached', body: `${this.chat.title}: waiting for the reset.`, chatId, level: 'warn' });
       return;
     }
-    db.query('UPDATE chats SET updated = ?, last_error = ?, unread = 1 WHERE id = ?').run(now(), m.is_error ? errText.slice(0, 2000) : null, chatId);
+    db.query('UPDATE chats SET updated = ?, last_error = ?, unread = 1 WHERE id = ?').run(now(), failed && !stopped ? errText.slice(0, 2000) : null, chatId);
     { const c = getChat(chatId); if (c) bus.emit({ t: 'chat', chat: c }); }
 
     // /goal loop: keep going until GOAL MET / BLOCKED / run cap
@@ -261,7 +267,7 @@ export class Run {
         this.queue.push({ id: uid(), text: `Continue toward the goal: ${chat.goal}\nCheck what is left, do the next step, and verify it. End with GOAL MET when everything is done, or BLOCKED: <reason>.`, at: now() });
       }
     }
-    this.mgr.afterTurn(this, text, !!m.is_error);
+    this.mgr.afterTurn(this, text, failed && !stopped);
     if (this.queue.length) {
       const next = this.queue.shift()!;
       this.emitQueue();
@@ -322,9 +328,22 @@ export class Run {
   async interrupt() {
     this.queue = [];
     this.emitQueue();
+    if (this.busy) this.stopping = true;
     try { await this.q.interrupt(); } catch { /* not running */ }
   }
   async setMode(mode: PermissionMode) { await this.q.setPermissionMode(mode); }
+
+  /** The plan limit is no longer in effect (it can clear before the reset time): leave the limited state, and resume now if asked to. */
+  liftLimit() {
+    if (this.status !== 'limited') return;
+    this.limitResetAt = null;
+    db.query('UPDATE chats SET last_error = NULL WHERE id = ?').run(this.chat.id);
+    insertMessage(this.chat.id, 'event', { kind: 'limit_lifted' });
+    this.setStatus('idle');
+    const resumeKey = `resume:${this.chat.id}`;
+    if (kvGet(resumeKey) !== undefined) kvSet(resumeKey, now()); // the schedule loop resumes it within 20 s
+    notify({ title: 'Usage limit lifted', body: `${this.chat.title}: you can continue.`, chatId: this.chat.id, level: 'ok' });
+  }
 
   /** Claude Code can change the mode itself (leaving plan mode, falling back from Auto). Keep the chat in step. */
   private syncMode(mode: unknown) {
@@ -433,6 +452,20 @@ type TurnListener = (run: Run, text: string, error: boolean) => void;
 export class RunManager {
   runs = new Map<string, Run>();
   private listeners: TurnListener[] = [];
+
+  constructor() {
+    // Limits can lift before the advertised reset. While a chat waits on one, re-check plan usage about once a minute.
+    setInterval(() => { void this.checkLimits().catch(() => {}); }, 30_000).unref?.();
+  }
+  private async checkLimits() {
+    const waiting = [...this.runs.values()].filter((r) => r.status === 'limited');
+    if (!waiting.length) return;
+    let u = getPlanUsage();
+    if (!u || Date.now() - u.at > 55_000) u = await refreshPlanUsage();
+    if (!u?.available || u.error || !u.windows.length) return;
+    if (u.windows.some((w) => w.limited || (w.pct ?? 0) >= 100)) return;
+    for (const r of waiting) r.liftLimit();
+  }
 
   get(chatId: string) { return this.runs.get(chatId); }
   ensure(chatId: string) {

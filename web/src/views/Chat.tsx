@@ -20,6 +20,8 @@ const WINDOW = 200;
 function Streaming({ chatId }: { chatId: string }) {
   const st = useStore((s) => s.streams[chatId]);
   const run = useStore((s) => s.runs[chatId]);
+  // Claude Code only learns of a plan limit on its next model call; a step already running carries on until it's done.
+  const limitHit = useStore((s) => !!s.planUsage?.available && s.planUsage.windows.some((w) => w.limited || (w.pct ?? 0) >= 100));
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   if (!run || run.status === 'idle') return null;
@@ -37,7 +39,10 @@ function Streaming({ chatId }: { chatId: string }) {
       ) : run.status === 'waiting' ? (
         <div className="working" style={{ color: 'var(--warn)' }}>Waiting for you</div>
       ) : (
-        <div className="working"><span className="spin" />{run.activity || 'Working'} · {dur(Date.now() - run.since)}<span style={{ color: 'var(--t3)' }}> · esc to interrupt</span></div>
+        <>
+          <div className="working"><span className="spin" />{run.activity || 'Working'} · {dur(Date.now() - run.since)}<span style={{ color: 'var(--t3)' }}> · esc to interrupt</span></div>
+          {limitHit && <div className="working" style={{ color: 'var(--warn)', paddingTop: 0, alignItems: 'flex-start' }}><Clock size={13} style={{ flex: 'none', marginTop: 3 }} /> Your plan limit is reached. The step in progress finishes, then this chat waits for the reset. Stop now if you'd rather not wait.</div>}
+        </>
       )}
     </>
   );

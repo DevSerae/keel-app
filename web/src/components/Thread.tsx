@@ -1,5 +1,7 @@
 import { memo, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowUpRight, Check, Copy, CornerDownRight, GitMerge, LogIn, Pencil, RotateCcw, Sparkles, Target, Workflow, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Check, Clock, Copy, CornerDownRight, GitMerge, LogIn, Pencil, RotateCcw, Sparkles, Square, Target, Workflow, Zap } from 'lucide-react';
+
+const LIMIT_RE = /usage limit|rate limit|limit reached|hit your (\S+ )?limit|out of extra usage/i;
 import { api } from '../lib/api';
 import { toastError } from '../lib/store';
 import { linkClick } from '../lib/router';
@@ -35,6 +37,7 @@ export function buildRows(msgs: Msg[]) {
       continue;
     }
     if (m.type === 'assistant') {
+      if (m.data.message?.model === '<synthetic>') continue; // Claude Code's own notice; the result row shows it
       (m.data.message?.content ?? []).forEach((b: any, i: number) => {
         const key = `a${m.id}-${i}`;
         if (b.type === 'text' && b.text?.trim()) { rows.push({ key, kind: 'text', text: b.text, first: firstAfterUser }); firstAfterUser = false; }
@@ -95,7 +98,9 @@ function EditDiff({ oldS, newS }: { oldS: string; newS: string }) {
 const Step = memo(function Step({ t, r, live }: { t: ToolUse; r?: ToolResult; live: boolean }) {
   const [open, setOpen] = useState(false);
   const s = toolSummary(t);
-  const state = r ? (r.error ? 'err' : '') : live ? 'run' : '';
+  // Claude Code answers a tool cut short by Stop with this text; that's not a failure.
+  const stopped = !!r?.error && /^The user doesn't want to proceed with this tool use/.test(r.text ?? '');
+  const state = r ? (stopped ? 'stop' : r.error ? 'err' : '') : live ? 'run' : '';
   const i = t.input ?? {};
   return (
     <div className="step">
@@ -103,7 +108,7 @@ const Step = memo(function Step({ t, r, live }: { t: ToolUse; r?: ToolResult; li
         <span className={cx('n', state)} />
         <b>{s.verb}</b>
         {s.arg && <code title={s.arg}>{s.arg.length > 120 ? s.arg.slice(0, 120) + '…' : s.arg}</code>}
-        <em>{s.meta}{r?.error && <span className="del"> failed</span>}</em>
+        <em>{s.meta}{stopped ? <span style={{ color: 'var(--t3)' }}> stopped</span> : r?.error && <span className="del"> failed</span>}</em>
       </div>
       {open && (
         <div className="detail">
@@ -165,6 +170,10 @@ function UserRow({ msg, chatId, busy }: { msg: Msg; chatId: string; busy: boolea
 }
 
 function ResultRow({ d }: { d: any }) {
+  if (d.stopped) return <div className="evt" style={{ marginLeft: 38 }}><Square size={11} /> Stopped</div>;
+  if ((d.is_error || d.subtype !== 'success') && LIMIT_RE.test(String(d.result ?? ''))) {
+    return <div className="evt" style={{ marginLeft: 38, color: 'var(--warn)' }}><Clock size={12} /> {String(d.result)}</div>;
+  }
   if (d.is_error || d.subtype !== 'success') {
     return <div className="card" style={{ borderColor: 'rgba(248,113,113,.4)', marginLeft: 38 }}><h5 style={{ color: 'var(--err)' }}><AlertTriangle size={14} /> Run ended with an error</h5><div style={{ color: 'var(--t2)', whiteSpace: 'pre-wrap', fontSize: 12.5 }}>{String(d.result ?? d.subtype).slice(0, 2000)}</div>{needsLogin(String(d.result ?? '')) && <button className="btn p sm" style={{ marginTop: 10 }} onClick={openClaudeLogin}><LogIn size={13} /> Sign in to Claude</button>}</div>;
   }
@@ -212,6 +221,7 @@ function EventRow({ d, chatId }: { d: any; chatId: string }) {
     case 'merge': return <div className="evt" style={{ color: d.state === 'merged' ? 'var(--ok)' : 'var(--err)' }}><GitMerge size={12} /> {d.text}{d.state === 'conflict' && <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => api.post(`/merge/${d.itemId ?? ''}/agent`).catch(toastError)}>Ask agent to fix</button>}</div>;
     case 'goal': return <div className="evt"><Target size={12} /> Goal {d.state === 'met' ? 'met' : d.state === 'blocked' ? 'blocked' : `paused after ${d.runs} runs`}</div>;
     case 'compact': return <div className="evt">Context compacted{d.meta?.pre_tokens ? ` (${Math.round(d.meta.pre_tokens / 1000)}k tokens before)` : ''}</div>;
+    case 'limit_lifted': return <div className="evt" style={{ color: 'var(--ok)' }}><Check size={12} /> Usage limit lifted · you can continue</div>;
     default: return <div className="evt">{d.text ?? d.kind}</div>;
   }
 }

@@ -44,7 +44,7 @@ export async function doctor() {
   try {
     const m = await memoryHealth();
     checks.push({ name: 'Memory store', ok: true, detail: `${m.notes} notes in ${m.kind === 'postgres' ? `shared DB ${m.label}` : m.label}` });
-  } catch (e) { checks.push({ name: 'Memory store', ok: false, detail: `${memoryStore().label}: ${(e as Error).message} (check KEEL_MEMORY_DB)` }); }
+  } catch (e) { checks.push({ name: 'Memory store', ok: false, detail: `${memoryStore().label}: ${(e as Error).message} (check Settings → General → Memory storage, or KEEL_MEMORY_DB)` }); }
   checks.push({ name: 'Memory', ok: os.freemem() > 256e6, detail: `${(os.freemem() / 1e9).toFixed(1)} GB free of ${(os.totalmem() / 1e9).toFixed(1)} GB` });
   return checks;
 }

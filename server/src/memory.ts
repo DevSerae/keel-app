@@ -1,13 +1,15 @@
 import { SQL } from 'bun';
 import { db, now, uid, kvGet, kvSet, type ChatRow } from './db';
 import { bus } from './bus';
+import { decrypt, encrypt } from './secrets';
 
 // The memory brain: categorised, tagged, linked notes, global or per project. Agents read and write them
 // through the keel MCP tools; a cheap keyword match adds hints to each prompt (no model call).
 //
-// Storage: the local keel.db, or with KEEL_MEMORY_DB=postgres://… a shared Postgres "brain" database that other
-// apps can use too (same notes, same links; the note text column is `text`). Global notes are shared both ways;
-// project notes are scoped `project:<id>` and only match that project.
+// Storage: the local keel.db (default), or a shared Postgres database that other apps can use too (same notes,
+// same links; the note text column is `text`). Chosen in Settings → General → Memory storage, or with
+// KEEL_MEMORY_DB=postgres://… in .env, which takes precedence. Global notes are shared both ways; project notes
+// are scoped `project:<id>` and only match that project.
 
 export type Memory = {
   id: string; scope: string; title: string; body: string; category: string; tags: string; importance: number; hits: number; created: number; updated: number;
@@ -28,6 +30,7 @@ type Store = {
   get<T>(q: string, ...a: Arg[]): Promise<T | null>;
   run(q: string, ...a: Arg[]): Promise<void>;
   exec(q: string): Promise<void>;
+  close?(): Promise<void>;
 };
 
 const sqliteStore: Store = {
@@ -38,24 +41,106 @@ const sqliteStore: Store = {
   exec: async (q: string) => { db.exec(q); },
 };
 
+const labelOf = (url: string) => { const u = new URL(url); return `${u.hostname}${u.port ? `:${u.port}` : ''}${u.pathname}`; };
 function pgStore(url: string): Store {
-  const u = new URL(url);
   const sql = new SQL(url, { max: 4, idleTimeout: 120, connectionTimeout: 10 });
   const num = (q: string) => { let i = 0; return q.replace(/\?/g, () => `$${++i}`); };
   return {
-    kind: 'postgres', label: `${u.hostname}${u.port ? `:${u.port}` : ''}${u.pathname}`,
+    kind: 'postgres', label: labelOf(url),
     cols: 'id, scope, title, text AS body, category, tags, importance, hits, created, updated, source, origin',
     all: async <T>(q: string, ...a: Arg[]) => [...await sql.unsafe(num(q), a)] as T[],
     get: async <T>(q: string, ...a: Arg[]) => ((await sql.unsafe(num(q), a))[0] ?? null) as T | null,
     run: async (q: string, ...a: Arg[]) => { await sql.unsafe(num(q), a); },
     exec: async (q: string) => { await sql.unsafe(q); },
+    close: async () => { await sql.close({ timeout: 5 }); },
   };
 }
 
-const url = (process.env.KEEL_MEMORY_DB ?? '').trim();
-const store: Store = url ? pgStore(url) : sqliteStore;
-const pg = store.kind === 'postgres';
+// ---------- storage settings ----------
+export type MemoryStorage = { store: 'local' | 'postgres'; host: string; port: number; database: string; user: string; ssl: 'disable' | 'prefer' | 'require' | 'verify-full' };
+const STORAGE_KEY = 'memory:storage';
+const SSL = ['disable', 'prefer', 'require', 'verify-full'] as const;
+const DEFAULT_STORAGE: MemoryStorage = { store: 'local', host: '', port: 5432, database: '', user: '', ssl: 'require' };
+const ENV_URL = (process.env.KEEL_MEMORY_DB ?? '').trim();
+
+type Saved = MemoryStorage & { password?: string /* encrypted */ };
+const saved = (): Saved => ({ ...DEFAULT_STORAGE, ...(kvGet<Saved>(STORAGE_KEY) ?? {}) });
+/** Fields left out keep their saved values, so switching to local keeps the database details for later. */
+const withSaved = (c: Partial<MemoryStorage>) => { const { password, ...s } = saved(); return { ...s, ...c }; };
+
+export function pgUrl(c: MemoryStorage, password: string) {
+  const u = new URL('postgres://localhost');
+  u.hostname = c.host; u.port = String(c.port || 5432); u.pathname = `/${encodeURIComponent(c.database)}`;
+  u.username = encodeURIComponent(c.user); u.password = encodeURIComponent(password);
+  u.searchParams.set('sslmode', c.ssl);
+  return u.toString();
+}
+function validStorage(c: Partial<MemoryStorage>): MemoryStorage {
+  const s = { ...DEFAULT_STORAGE, ...c, port: Number(c.port ?? 5432) };
+  if (s.store !== 'local' && s.store !== 'postgres') throw new Error('Storage must be local or postgres');
+  if (!SSL.includes(s.ssl)) throw new Error('Unknown SSL mode');
+  if (s.store === 'postgres') {
+    if (!/^[\w.-]{1,253}$/.test(s.host) && !/^\[[0-9a-fA-F:]+\]$/.test(s.host)) throw new Error('Enter a host name or IP address');
+    if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) throw new Error('Port must be 1–65535');
+    if (!s.database.trim()) throw new Error('Enter a database name');
+    if (!s.user.trim()) throw new Error('Enter a user');
+  }
+  return { store: s.store, host: s.host.trim(), port: s.port, database: s.database.trim(), user: s.user.trim(), ssl: s.ssl };
+}
+
+function currentUrl(): { url: string; source: 'env' | 'settings' | 'default' } {
+  if (ENV_URL) return { url: ENV_URL, source: 'env' };
+  const s = saved();
+  if (s.store === 'postgres' && s.host) return { url: pgUrl(s, s.password ? decrypt(s.password) : ''), source: 'settings' };
+  return { url: '', source: 'default' };
+}
+
+let store: Store = sqliteStore;
+{ const { url } = currentUrl(); if (url) { try { store = pgStore(url); } catch (e) { console.error('memory: bad database settings, using local:', (e as Error).message); } } }
+const isPg = () => store.kind === 'postgres';
 export const memoryStore = () => ({ kind: store.kind, label: store.label });
+
+/** What Settings shows. The password never leaves the server. */
+export function memoryStorageStatus() {
+  const s = saved();
+  const { password, ...config } = s;
+  return { config, hasPassword: !!password, source: currentUrl().source, active: memoryStore(), envLabel: ENV_URL ? labelOf(ENV_URL) : null };
+}
+
+/** Connect with these settings without switching to them. `password` undefined = use the saved one. */
+export async function testMemoryStorage(c: Partial<MemoryStorage>, password?: string) {
+  const cfg = validStorage(withSaved(c));
+  if (cfg.store === 'local') return { ok: true, notes: Number((db.query('SELECT COUNT(*) AS n FROM memories').get() as { n: number }).n), schema: true };
+  const pw = password ?? (saved().password ? decrypt(saved().password!) : '');
+  const sql = new SQL(pgUrl(cfg, pw), { max: 1, connectionTimeout: 8 });
+  try {
+    await sql.unsafe('SELECT 1');
+    const [t] = await sql.unsafe(`SELECT to_regclass('public.memories') IS NOT NULL AS has`);
+    const notes = t?.has ? Number((await sql.unsafe('SELECT COUNT(*)::int AS n FROM memories'))[0]?.n ?? 0) : null;
+    return { ok: true, notes, schema: !!t?.has };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  } finally { await sql.close({ timeout: 2 }).catch(() => {}); }
+}
+
+/** Save the storage settings and switch to them now. A database must answer first. */
+export async function setMemoryStorage(c: Partial<MemoryStorage>, password?: string | null) {
+  if (ENV_URL) throw new Error('KEEL_MEMORY_DB is set in .env, which takes precedence. Remove it there to choose storage here.');
+  const cfg = validStorage(withSaved(c));
+  const prev = saved();
+  const pwEnc = password === undefined ? prev.password : password ? encrypt(password) : undefined;
+  if (cfg.store === 'postgres') {
+    const t = await testMemoryStorage(cfg, pwEnc ? decrypt(pwEnc) : '');
+    if (!t.ok) throw new Error(`Could not connect: ${t.error}`);
+  }
+  kvSet(STORAGE_KEY, { ...cfg, ...(pwEnc ? { password: pwEnc } : {}) });
+  const old = store;
+  store = cfg.store === 'postgres' ? pgStore(pgUrl(cfg, pwEnc ? decrypt(pwEnc) : '')) : sqliteStore;
+  if (old !== store) void old.close?.().catch(() => {});
+  await initMemory();
+  bus.emit({ t: 'memory' });
+  return memoryStorageStatus();
+}
 
 /** Idempotent DDL (IF NOT EXISTS), so any app sharing the database can create the schema first. */
 const PG_SCHEMA = `
@@ -75,7 +160,7 @@ CREATE INDEX IF NOT EXISTS memory_links_b ON memory_links (b);`;
 
 /** Shared DB: create the schema and copy this install's local notes in once (per database). */
 export async function initMemory() {
-  if (!pg) return;
+  if (!isPg()) return;
   try {
     await store.exec(PG_SCHEMA);
     const key = `memories.pg.migrated:${store.label}`;
@@ -98,13 +183,13 @@ export async function saveMemory(m: { id?: string; scope: string; title: string;
   const tags = Array.isArray(m.tags) ? m.tags.join(',') : (m.tags ?? '');
   const existing = m.id ? await getMemory(m.id) : await store.get<Memory>(`SELECT ${store.cols} FROM memories WHERE scope = ? AND lower(title) = lower(?)`, m.scope, m.title);
   if (existing) {
-    await store.run(`UPDATE memories SET title = ?, ${pg ? 'text' : 'body'} = ?, category = ?, tags = ?, importance = ?, scope = ?, updated = ?${pg && m.importance !== undefined ? ', rated = 1' : ''} WHERE id = ?`,
+    await store.run(`UPDATE memories SET title = ?, ${isPg() ? 'text' : 'body'} = ?, category = ?, tags = ?, importance = ?, scope = ?, updated = ?${isPg() && m.importance !== undefined ? ', rated = 1' : ''} WHERE id = ?`,
       m.title, m.body, m.category ?? existing.category, tags || existing.tags, m.importance ?? existing.importance, m.scope, now(), existing.id);
     bus.emit({ t: 'memory' });
     return (await getMemory(existing.id))!;
   }
   const id = uid();
-  if (pg) {
+  if (isPg()) {
     await store.run(`INSERT INTO memories (id, scope, title, text, category, tags, importance, rated, created, updated, origin) VALUES (?,?,?,?,?,?,?,?,?,?,'keel')`,
       id, m.scope, m.title, m.body, m.category ?? 'note', tags, m.importance ?? 3, m.importance !== undefined ? 1 : 0, now(), now());
   } else {
@@ -144,7 +229,7 @@ export const links = () => store.all<{ a: string; b: string }>('SELECT a, b FROM
 export async function link(a: string, b: string) {
   if (a === b) return;
   const [x, y] = [a, b].sort() as [string, string];
-  if (pg) await store.run(`INSERT INTO memory_links (a, b, kind, auto, created) VALUES (?, ?, 'link', 0, ?) ON CONFLICT (a, b) DO NOTHING`, x, y, now());
+  if (isPg()) await store.run(`INSERT INTO memory_links (a, b, kind, auto, created) VALUES (?, ?, 'link', 0, ?) ON CONFLICT (a, b) DO NOTHING`, x, y, now());
   else await store.run('INSERT OR IGNORE INTO memory_links (a, b) VALUES (?, ?)', x, y);
   bus.emit({ t: 'memory' });
 }

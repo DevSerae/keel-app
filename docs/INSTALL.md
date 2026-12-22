@@ -23,11 +23,18 @@ together with the DB), and checkpoints.
 - **Password:** `KEEL_PASSWORD`. Sets an HttpOnly session cookie.
 - **Neither:** only requests from loopback are answered.
 
-## Shared memory (optional)
-Set `KEEL_MEMORY_DB=postgres://<user>:<password>@<host>:5432/<database>?sslmode=require` to keep memory notes in a
-shared Postgres "brain" database instead of `keel.db` (other apps can use the same schema and share global notes). Keel
-creates the tables if they are missing and copies its local notes in on the first start. Global notes are shared
-both ways; project notes stay with their project. Settings › Diagnostics shows which store is in use.
+## Memory storage
+Memory notes are kept in `keel.db` by default; nothing to set up. To share them with other apps, keep them in a
+Postgres database instead: **Settings › General › Memory storage**, choose *Postgres database*, fill in host, port,
+database, user, password and SSL mode, then **Test connection** and **Save and switch**. The switch happens at once,
+without a restart. The password is stored encrypted with the key in the data directory and is never sent back to the browser.
+
+Keel creates its tables if they are missing and copies this server's notes in the first time it connects to a database.
+Global notes are shared both ways; project notes stay with their project. Notes written to the database stay there if
+you switch back to local.
+
+You can also set `KEEL_MEMORY_DB=postgres://<user>:<password>@<host>:5432/<database>?sslmode=require` in `.env`.
+It takes precedence over Settings, which then shows the storage as set by the environment.
 
 ## Webhooks
 Add an Access **bypass** policy for `/hook/*`. Each webhook has its own bearer token (shown once) and a limit of 30 calls a minute.

@@ -280,6 +280,7 @@ function SettingsTab() {
       {tg('Auto-compact', s.compaction.auto, (v) => up({ compaction: { ...s.compaction, auto: v } }))}
       {tg('Memory hints', s.memoryHints, (v) => up({ memoryHints: v }), 'inject relevant memories into each turn')}
     </Sec>
+    <MemoryStorageSec />
     <Sec t="Budgets">
       <div style={g3}>
         <Field label="Daily budget (USD, 0 = none)">{num(s.budgets.dailyUsd, (n) => up({ budgets: { ...s.budgets, dailyUsd: n } }), 0.5)}</Field>
@@ -392,6 +393,74 @@ function ClaudeCfg() {
 }
 
 // ---------- secrets ----------
+type MemCfg = { store: 'local' | 'postgres'; host: string; port: number; database: string; user: string; ssl: string };
+type MemStatus = { config: MemCfg; hasPassword: boolean; source: 'env' | 'settings' | 'default'; active: { kind: string; label: string }; envLabel: string | null };
+type MemTest = { ok: boolean; notes?: number | null; schema?: boolean; error?: string };
+
+/** Where memory notes live: this server's keel.db, or a Postgres database other apps can share. Saved on its own (it switches live). */
+function MemoryStorageSec() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ['memory-storage'], queryFn: () => api.get<MemStatus>('/memory/storage') });
+  const [f, setF] = useState<MemCfg | null>(null);
+  const [pw, setPw] = useState('');
+  const [test, setTest] = useState<MemTest | null>(null);
+  const [busy, setBusy] = useState<'' | 'test' | 'save'>('');
+  useEffect(() => { if (q.data && !f) setF(q.data.config); }, [q.data, f]);
+  if (!q.data || !f) return null;
+  const st = q.data, env = st.source === 'env';
+  const up = (p: Partial<MemCfg>) => { setF({ ...f, ...p }); setTest(null); };
+  const dirty = JSON.stringify(f) !== JSON.stringify(st.config) || !!pw;
+  const body = () => ({ config: f, ...(pw ? { password: pw } : {}) });
+  const runTest = async () => { setBusy('test'); try { setTest(await api.post<MemTest>('/memory/storage/test', body())); } catch (e) { toastError(e); } finally { setBusy(''); } };
+  const save = async () => {
+    setBusy('save');
+    try {
+      const r = await api.put<MemStatus>('/memory/storage', body());
+      qc.setQueryData(['memory-storage'], r); setF(r.config); setPw(''); setTest(null);
+      void qc.invalidateQueries({ queryKey: ['memories'] });
+      toast({ title: r.active.kind === 'postgres' ? `Memory now uses ${r.active.label}` : 'Memory now uses this server', level: 'ok' });
+    } catch (e) { toastError(e); } finally { setBusy(''); }
+  };
+  const g = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 } as const;
+  return (
+    <div className="panel" style={{ marginBottom: 14 }}>
+      <div className="panel-h"><b>Memory storage</b>
+        <small style={{ marginLeft: 'auto', color: 'var(--t3)' }}>now using <span className="mono">{st.active.kind === 'postgres' ? st.active.label : 'this server (keel.db)'}</span></small>
+      </div>
+      <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {env && <div className="card warn" style={{ margin: 0 }}>Set by <code>KEEL_MEMORY_DB</code> in <code>.env</code> ({st.envLabel}), which takes precedence. Remove it there and restart Keel to choose storage here.</div>}
+        <fieldset disabled={env} style={{ border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 12, opacity: env ? 0.55 : 1 }}>
+          <span className="seg" style={{ alignSelf: 'flex-start' }}>
+            <button className={cx(f.store === 'local' && 'on')} onClick={() => up({ store: 'local' })}>This server</button>
+            <button className={cx(f.store === 'postgres' && 'on')} onClick={() => up({ store: 'postgres' })}>Postgres database</button>
+          </span>
+          <small style={{ color: 'var(--t3)' }}>{f.store === 'local'
+            ? 'Notes are kept in keel.db next to your chats. Nothing to set up.'
+            : 'Notes go to a Postgres database, which other apps can share. Keel creates its tables if they are missing, and copies this server\'s notes in the first time it connects. Notes written there stay there if you switch back.'}</small>
+          {f.store === 'postgres' && <div style={g}>
+            <Field label="Host"><input className="inp mono" value={f.host} placeholder="db.example.com" onChange={(e) => up({ host: e.target.value })} /></Field>
+            <Field label="Port"><input className="inp mono" type="number" value={f.port} onChange={(e) => up({ port: Number(e.target.value) })} /></Field>
+            <Field label="Database"><input className="inp mono" value={f.database} placeholder="keel" onChange={(e) => up({ database: e.target.value })} /></Field>
+            <Field label="User"><input className="inp mono" value={f.user} autoComplete="off" onChange={(e) => up({ user: e.target.value })} /></Field>
+            <Field label="Password" hint={st.hasPassword ? 'saved, encrypted · leave blank to keep' : undefined}><input className="inp mono" type="password" autoComplete="new-password" value={pw} placeholder={st.hasPassword ? '••••••••' : ''} onChange={(e) => { setPw(e.target.value); setTest(null); }} /></Field>
+            <Field label="SSL"><select className="inp" value={f.ssl} onChange={(e) => up({ ssl: e.target.value })}>
+              <option value="require">require</option><option value="verify-full">verify-full</option><option value="prefer">prefer</option><option value="disable">disable</option>
+            </select></Field>
+          </div>}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {f.store === 'postgres' && <button className="btn" disabled={!!busy} onClick={runTest}>{busy === 'test' ? 'Testing…' : 'Test connection'}</button>}
+            <button className="btn p" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Switching…' : 'Save and switch'}</button>
+            {dirty && <button className="btn ghost" disabled={!!busy} onClick={() => { setF(st.config); setPw(''); setTest(null); }}>Discard</button>}
+            {test && (test.ok
+              ? <span style={{ color: 'var(--ok)' }}><CircleCheck size={13} style={{ verticalAlign: -2 }} /> Connected · {test.schema ? `${test.notes} notes` : 'tables will be created'}</span>
+              : <span style={{ color: 'var(--err)' }}><CircleAlert size={13} style={{ verticalAlign: -2 }} /> {test.error}</span>)}
+          </div>
+        </fieldset>
+      </div>
+    </div>
+  );
+}
+
 function Secrets() {
   const q = useQuery({ queryKey: ['secrets'], queryFn: () => api.get<{ name: string; note: string | null; created: number }[]>('/secrets') });
   const [f, setF] = useState<{ name: string; value: string; note: string } | null>(null);

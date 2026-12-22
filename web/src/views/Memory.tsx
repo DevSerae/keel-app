@@ -34,7 +34,7 @@ export function MemoryView() {
 
   return (
     <Main>
-      <PageHead title="Memory" sub={<><span className="seg"><button className={cx(view === 'list' && 'on')} onClick={() => setView('list')}>List</button><button className={cx(view === 'graph' && 'on')} onClick={() => setView('graph')}>Graph</button></span>{graph.data?.store?.kind === 'postgres' && <span className="pill" title={`Shared database: ${graph.data.store.label}`} style={{ marginLeft: 8 }}>shared brain DB</span>}</>}>
+      <PageHead title="Memory" sub={<><span className="seg"><button className={cx(view === 'list' && 'on')} onClick={() => setView('list')}>List</button><button className={cx(view === 'graph' && 'on')} onClick={() => setView('graph')}>Graph</button></span>{graph.data?.store?.kind === 'postgres' && <span className="pill" title={`Shared database: ${graph.data.store.label}`} style={{ marginLeft: 8 }}>shared database</span>}</>}>
         <button className="btn sm p" onClick={() => setSel('new')}><Plus size={12} /> Note</button>
       </PageHead>
       <div className="files" style={{ gridTemplateColumns: view === 'graph' ? '1fr 380px' : '340px 1fr' }}>

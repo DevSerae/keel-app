@@ -15,6 +15,9 @@ const KEY = fs.readFileSync(keyFile);
 const enc = (v: string) => { const iv = randomBytes(12); const c = createCipheriv('aes-256-gcm', KEY, iv); const d = Buffer.concat([c.update(v, 'utf8'), c.final()]); return Buffer.concat([iv, c.getAuthTag(), d]).toString('base64'); };
 const dec = (v: string) => { const b = Buffer.from(v, 'base64'); const d = createDecipheriv('aes-256-gcm', KEY, b.subarray(0, 12)); d.setAuthTag(b.subarray(12, 28)); return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'); };
 
+/** For other modules that keep one encrypted value (e.g. the memory database password). */
+export const encrypt = enc, decrypt = dec;
+
 export const listSecrets = () => (db.query('SELECT name, note, created FROM secrets ORDER BY name').all()) as { name: string; note: string | null; created: number }[];
 export function setSecret(name: string, value: string, note?: string) {
   db.query('INSERT INTO secrets (name, value, note, created) VALUES (?,?,?,?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, note = COALESCE(excluded.note, note)').run(name, enc(value), note ?? null, now());

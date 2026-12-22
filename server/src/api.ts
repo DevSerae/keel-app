@@ -15,7 +15,7 @@ import * as F from './files';
 import { openTerminal, listTerminals, closeTerminal } from './terminals';
 import { loadActions, saveActions, startDev, stopDev, listDevs, runGates, detectActions } from './actions';
 import { screenshot, pick } from './preview';
-import { listMemories, saveMemory, deleteMemory, links, link, unlink, getMemory, searchMemories, memoryStore } from './memory';
+import { listMemories, saveMemory, deleteMemory, links, link, unlink, getMemory, searchMemories, memoryStore, memoryStorageStatus, testMemoryStorage, setMemoryStorage } from './memory';
 import { listTasks } from './chattasks';
 import { listNotifications, markRead } from './notifications';
 import { listSecrets, setSecret, deleteSecret, answerSecret, pendingSecrets } from './secrets';
@@ -346,6 +346,10 @@ api.post('/preview/pick', async (c) => { const b = await body(c); return c.json(
 
 // ---------- memory ----------
 api.get('/memories', async (c) => { const q = c.req.query('q'); const scope = c.req.query('scope'); return c.json(q ? await searchMemories(q, scope ? [scope, 'global'] : [...new Set((await listMemories()).map((m) => m.scope))], 100) : await listMemories(scope)); });
+// memory storage (Settings → General). The password is write-only: undefined keeps it, null clears it.
+api.get('/memory/storage', (c) => c.json(memoryStorageStatus()));
+api.post('/memory/storage/test', async (c) => { const b = await body(c); return c.json(await testMemoryStorage(b.config ?? {}, typeof b.password === 'string' && b.password ? b.password : undefined)); });
+api.put('/memory/storage', async (c) => { const b = await body(c); return c.json(await setMemoryStorage(b.config ?? {}, b.password)); });
 api.get('/memories/graph', async (c) => c.json({ nodes: await listMemories(), links: await links(), store: memoryStore() }));
 api.get('/memories/:id', async (c) => c.json(await getMemory(c.req.param('id'))));
 api.post('/memories', async (c) => c.json(await saveMemory(await body(c))));

@@ -71,6 +71,16 @@ function systemAppend(chat: ChatRow, project: ProjectRow | null, toolPrompt: str
   return parts.filter(Boolean).join('\n\n');
 }
 
+/** A sub-agent (or other background task) the chat's session launched, tracked from the SDK's task_* messages. */
+export type AgentTask = {
+  id: string; toolUseId: string | null; description: string; kind: string; agentType: string | null;
+  background: boolean; status: 'running' | 'completed' | 'failed' | 'stopped'; started: number; ended: number | null;
+  toolUses: number; tokens: number; lastTool: string | null; summary: string | null; error: string | null;
+  /** what it is doing right now (Claude Code's progress line) */
+  now: string | null;
+};
+const TASK_KEEP_MS = 10 * 60_000;
+
 export class Run {
   status: RunStatus = 'idle';
   activity: string | null = null;
@@ -89,6 +99,10 @@ export class Run {
   limitResetAt: number | null = null;
   /** Set by Stop: the error result Claude Code sends for an interrupted turn is shown as "Stopped", not as a failure. */
   private stopping = false;
+  /** Agents launched by this session; finished ones stay listed for a while so the panel can show how they ended. */
+  tasks = new Map<string, AgentTask>();
+  /** tool calls made inside sub-agents: their own background shells belong to that agent, not to the chat */
+  private subTools = new Set<string>();
 
   constructor(private mgr: RunManager, public chat: ChatRow) {
     fs.mkdirSync(chat.cwd, { recursive: true });
@@ -134,6 +148,10 @@ export class Run {
   }
 
   get busy() { return this.status === 'running' || this.status === 'waiting'; }
+  /** Agents still working (background ones keep going after the turn ends). */
+  get liveTasks() { let n = 0; for (const t of this.tasks.values()) if (t.status === 'running') n++; return n; }
+  /** Busy, or has agents working: never close or restart such a session. */
+  get active() { return this.busy || this.liveTasks > 0; }
 
   private async pump() {
     try {
@@ -148,6 +166,7 @@ export class Run {
       this.closed = true;
       for (const p of this.pending.values()) p.resolve({ behavior: 'deny', message: 'Session closed.' });
       this.pending.clear();
+      this.endTasks('stopped');
       this.mgr.drop(this);
       if (this.status !== 'limited') this.setStatus('idle');
     }
@@ -159,17 +178,20 @@ export class Run {
       case 'stream_event': {
         const ev = (m as any).event;
         // forward only what the UI draws; parent_tool_use_id marks sub-agent streams
+        if (!(m as any).parent_tool_use_id) this.wakeUp();
         if (ev?.type === 'content_block_delta' || ev?.type === 'content_block_start' || ev?.type === 'message_start') {
-          this.partial.push({ ev, parent: (m as any).parent_tool_use_id ?? null });
+          // sub-agent streams are not replayed (the UI draws only the main stream); background agents would grow this all run
+          if (!(m as any).parent_tool_use_id) this.partial.push({ ev, parent: null });
           bus.emit({ t: 'stream', chatId, ev, parent: (m as any).parent_tool_use_id ?? null });
         }
         return;
       }
       case 'assistant': {
-        this.partial = [];
+        if (!m.parent_tool_use_id) { this.partial = []; this.wakeUp(); }
+        else for (const b of m.message.content as any[]) if (b.type === 'tool_use') this.subTools.add(b.id);
         insertMessage(chatId, 'assistant', { message: m.message, parent: m.parent_tool_use_id ?? null }, m.uuid);
         const tool = (m.message.content as any[]).find((b) => b.type === 'tool_use');
-        if (tool) this.setActivity(activityFor(tool));
+        if (tool && !m.parent_tool_use_id) this.setActivity(activityFor(tool));
         return;
       }
       case 'user': {
@@ -191,9 +213,11 @@ export class Run {
           kvSet('claude:init', { model: sm.model, tools: sm.tools, mcp: sm.mcp_servers, commands: sm.slash_commands, agents: sm.agents, skills: sm.skills, version: sm.claude_code_version, at: now() });
         } else if (sm.subtype === 'compact_boundary') {
           insertMessage(chatId, 'event', { kind: 'compact', meta: sm.compact_metadata });
-        } else if (sm.subtype === 'task_notification' || sm.subtype === 'status') {
+        } else if (sm.subtype === 'task_started' || sm.subtype === 'task_progress' || sm.subtype === 'task_updated' || sm.subtype === 'task_notification') {
+          this.onTask(sm);
+        } else if (sm.subtype === 'status') {
           if (sm.status) this.setActivity(String(sm.status));
-          if (sm.subtype === 'status') this.syncMode(sm.permissionMode);
+          this.syncMode(sm.permissionMode);
         }
         return;
       }
@@ -325,6 +349,92 @@ export class Run {
     this.inbox.push(this.userMessage(o, uuid));
   }
 
+  /** Output from the main session while idle means Claude carried on by itself (a background agent reported back). */
+  private wakeUp() {
+    if (this.status !== 'idle') return;
+    this.clearIdle();
+    this.turnStart = now();
+    this.setStatus('running', 'Thinking');
+  }
+
+  private onTask(sm: any) {
+    const id = String(sm.task_id ?? '');
+    if (!id) return;
+    let t = this.tasks.get(id);
+    if (sm.subtype === 'task_started') {
+      // ambient/skip_transcript tasks are internal bookkeeping, not work the user asked for
+      if (sm.ambient || sm.skip_transcript) return;
+      if (sm.parent_task_id || (sm.tool_use_id && this.subTools.has(sm.tool_use_id))) return;
+      t = {
+        id, toolUseId: sm.tool_use_id ?? null, description: String(sm.description ?? 'Agent'), kind: String(sm.task_type ?? 'local_agent'),
+        agentType: sm.subagent_type ?? null, background: !!sm.is_backgrounded, status: 'running', started: now(), ended: null,
+        toolUses: 0, tokens: 0, lastTool: null, summary: null, error: null, now: null,
+      };
+      this.tasks.set(id, t);
+    } else if (!t) {
+      return;
+    } else if (sm.subtype === 'task_progress') {
+      if (sm.description) t.now = String(sm.description);
+      if (sm.usage) { t.toolUses = sm.usage.tool_uses ?? t.toolUses; t.tokens = sm.usage.total_tokens ?? t.tokens; }
+      if (sm.last_tool_name) t.lastTool = String(sm.last_tool_name);
+      if (sm.summary) t.summary = String(sm.summary);
+    } else if (sm.subtype === 'task_updated') {
+      const p = sm.patch ?? {};
+      if (typeof p.is_backgrounded === 'boolean') t.background = p.is_backgrounded;
+      if (p.error) t.error = String(p.error);
+      if (p.status === 'completed' || p.status === 'failed' || p.status === 'killed') this.finishTask(t, p.status === 'killed' ? 'stopped' : p.status, null, null, false);
+    } else if (sm.subtype === 'task_notification') {
+      if (sm.usage) { t.toolUses = sm.usage.tool_uses ?? t.toolUses; t.tokens = sm.usage.total_tokens ?? t.tokens; }
+      this.finishTask(t, sm.status === 'completed' ? 'completed' : sm.status === 'failed' ? 'failed' : 'stopped', sm.summary ?? null, sm.usage?.duration_ms ?? null);
+    }
+    this.emitTasks();
+  }
+
+  /**
+   * Mark a task finished. The chat gets one "agent finished" row; Claude Code sends the status change before the
+   * notification that carries the agent's report, so a bare status change waits briefly for that report.
+   */
+  private finishTask(t: AgentTask, status: AgentTask['status'], summary: string | null, durationMs: number | null, final = true) {
+    if (t.status === 'running') { t.status = status; t.ended = now(); }
+    if (summary) t.summary = summary;
+    if (this.recorded.has(t.id)) return;
+    if (!final) { setTimeout(() => { this.recordTask(t, durationMs); this.emitTasks(); }, 3000); }
+    else this.recordTask(t, durationMs);
+    if (!this.liveTasks) { this.subTools.clear(); if (!this.busy) this.armIdle(); }
+  }
+  private recorded = new Set<string>();
+  private recordTask(t: AgentTask, durationMs: number | null) {
+    if (this.recorded.has(t.id)) return;
+    this.recorded.add(t.id);
+    const status = t.status, summary = t.summary;
+    insertMessage(this.chat.id, 'event', {
+      kind: 'agent', status, description: t.description, taskKind: t.kind, agentType: t.agentType, toolUseId: t.toolUseId, background: t.background,
+      summary: (summary ?? t.error ?? '').slice(0, 4000) || undefined, duration_ms: durationMs ?? (t.ended ?? now()) - t.started, tool_uses: t.toolUses,
+    });
+  }
+
+  private endTasks(status: AgentTask['status']) {
+    let changed = false;
+    for (const t of this.tasks.values()) if (t.status === 'running') { this.finishTask(t, status, null, null); changed = true; }
+    if (changed) this.emitTasks();
+  }
+
+  private taskList() {
+    const cut = now() - TASK_KEEP_MS;
+    for (const [id, t] of this.tasks) if (t.ended && t.ended < cut) { this.tasks.delete(id); this.recorded.delete(id); }
+    return [...this.tasks.values()];
+  }
+  private emitTasks() { bus.emit({ t: 'agents', chatId: this.chat.id, agents: this.taskList() }); }
+
+  /** Stop one agent; Claude Code reports it back as stopped. */
+  async stopTask(id: string) {
+    const t = this.tasks.get(id);
+    if (!t || t.status !== 'running') return false;
+    try { await (this.q as any).stopTask(id); } catch { this.finishTask(t, 'stopped', null, null); this.emitTasks(); }
+    return true;
+  }
+  async stopAllTasks() { for (const t of [...this.tasks.values()]) if (t.status === 'running') await this.stopTask(t.id); }
+
   async interrupt() {
     this.queue = [];
     this.emitQueue();
@@ -415,12 +525,12 @@ export class Run {
   private armIdle() {
     this.clearIdle();
     const min = getSettings().idleCloseMin;
-    if (min > 0) this.idleTimer = setTimeout(() => { if (!this.busy) this.close(); }, min * 60_000);
+    if (min > 0) this.idleTimer = setTimeout(() => { if (!this.active) this.close(); }, min * 60_000);
   }
   private clearIdle() { if (this.idleTimer) clearTimeout(this.idleTimer); this.idleTimer = null; }
 
   view() {
-    return { status: this.status, activity: this.activity, since: this.since, queue: this.queue, pending: [...this.pending.values()].map(({ resolve, ...r }) => r), partial: this.partial, resetAt: this.limitResetAt };
+    return { status: this.status, activity: this.activity, since: this.since, queue: this.queue, pending: [...this.pending.values()].map(({ resolve, ...r }) => r), partial: this.partial, resetAt: this.limitResetAt, agents: this.taskList() };
   }
 }
 
@@ -479,7 +589,7 @@ export class RunManager {
   }
   drop(r: Run) { if (this.runs.get(r.chat.id) === r) this.runs.delete(r.chat.id); }
   /** Close the process so the next message starts a fresh one (settings/model/cwd changed). */
-  restart(chatId: string) { const r = this.runs.get(chatId); if (r && !r.busy) { r.close(); this.runs.delete(chatId); } }
+  restart(chatId: string) { const r = this.runs.get(chatId); if (r && !r.active) { r.close(); this.runs.delete(chatId); } }
   onTurn(f: TurnListener) { this.listeners.push(f); }
   afterTurn(r: Run, text: string, error: boolean) { for (const f of this.listeners) { try { f(r, text, error); } catch (e) { console.error(e); } } }
   states() {
@@ -487,7 +597,7 @@ export class RunManager {
     for (const [id, r] of this.runs) out[id] = r.view();
     return out;
   }
-  busyCount() { let n = 0; for (const r of this.runs.values()) if (r.busy) n++; return n; }
+  busyCount() { let n = 0; for (const r of this.runs.values()) if (r.active) n++; return n; }
 }
 
 export const runs = new RunManager();

@@ -5,7 +5,7 @@ import {
   Sparkles, Trash2, Archive, Pencil, Workflow, Brain, FolderPlus, X, SquareTerminal,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { chatStatus, set, toastError, ui, useStore } from '../lib/store';
+import { agentsWorking, chatStatus, set, toastError, ui, useStore } from '../lib/store';
 import { linkClick, navigate, usePath } from '../lib/router';
 import { ago, comboLabel, cx } from '../lib/util';
 import type { Chat, Notification } from '../lib/types';
@@ -112,7 +112,7 @@ export function Sidebar() {
         {NAV.map((n) => (
           <a key={n.to} href={n.to} className={cx(path === n.to && 'on', n.more && !more && path !== n.to && 'nav-x')} onClick={navTo(n.to)}>
             <n.icon /> {n.label}
-            {n.to === '/agents' && <em>{Object.values(runs).filter((r) => r.status === 'running' || r.status === 'waiting').length || ''}</em>}
+            {n.to === '/agents' && <em>{Object.values(runs).filter((r) => r.status === 'running' || r.status === 'waiting' || agentsWorking(r)).length || ''}</em>}
           </a>
         ))}
         <button className="nav-tog" aria-expanded={more} onClick={toggleMore}>

@@ -7,7 +7,7 @@ const dataDir = env.KEEL_DATA ?? path.join(os.homedir(), '.keel');
 fs.mkdirSync(dataDir, { recursive: true });
 
 export const config = {
-  version: '1.0.4',
+  version: '1.0.5',
   port: Number(env.KEEL_PORT ?? 8077),
   host: env.KEEL_HOST ?? '0.0.0.0',
   dataDir,

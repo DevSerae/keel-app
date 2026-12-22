@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowUpRight, Check, Clock, Copy, CornerDownRight, GitMerge, LogIn, Pencil, RotateCcw, Sparkles, Square, Target, Workflow, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Bot, Check, Clock, Copy, CornerDownRight, GitMerge, LogIn, Pencil, RotateCcw, Sparkles, Square, Target, Workflow, Zap } from 'lucide-react';
 
 const LIMIT_RE = /usage limit|rate limit|limit reached|hit your (\S+ )?limit|out of extra usage/i;
 import { api } from '../lib/api';
@@ -25,12 +25,13 @@ export type Row =
 
 const resultText = (c: any): string => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => (b.type === 'text' ? b.text : b.type === 'image' ? '[image]' : '')).join('\n') : '');
 
-export function buildRows(msgs: Msg[]) {
+/** Rows of the main conversation, or (with `parent`) of one sub-agent's own work. */
+export function buildRows(msgs: Msg[], parent?: string) {
   const rows: Row[] = [];
   const results = new Map<string, ToolResult>();
   let firstAfterUser = true;
   for (const m of msgs) {
-    if (m.data?.parent) continue; // sub-agent internals
+    if (parent ? m.data?.parent !== parent : m.data?.parent) continue; // sub-agent internals live in their own view
     if (m.type === 'prompt') { rows.push({ key: `u${m.id}`, kind: 'user', msg: m }); firstAfterUser = true; continue; }
     if (m.type === 'user') {
       for (const b of m.data.message?.content ?? []) if (b.type === 'tool_result') results.set(b.tool_use_id, { text: resultText(b.content), error: !!b.is_error, raw: m.data.result });
@@ -100,6 +101,8 @@ const Step = memo(function Step({ t, r, live }: { t: ToolUse; r?: ToolResult; li
   const s = toolSummary(t);
   // Claude Code answers a tool cut short by Stop with this text; that's not a failure.
   const stopped = !!r?.error && /^The user doesn't want to proceed with this tool use/.test(r.text ?? '');
+  // a background agent answers at once; its progress shows in the agents panel and its end as an event row
+  const bg = !!r && !r.error && /^Async agent launched/.test(r.text ?? '');
   const state = r ? (stopped ? 'stop' : r.error ? 'err' : '') : live ? 'run' : '';
   const i = t.input ?? {};
   return (
@@ -108,7 +111,7 @@ const Step = memo(function Step({ t, r, live }: { t: ToolUse; r?: ToolResult; li
         <span className={cx('n', state)} />
         <b>{s.verb}</b>
         {s.arg && <code title={s.arg}>{s.arg.length > 120 ? s.arg.slice(0, 120) + '…' : s.arg}</code>}
-        <em>{s.meta}{stopped ? <span style={{ color: 'var(--t3)' }}> stopped</span> : r?.error && <span className="del"> failed</span>}</em>
+        <em>{s.meta}{bg && <span style={{ color: 'var(--t3)' }}>started in the background</span>}{stopped ? <span style={{ color: 'var(--t3)' }}> stopped</span> : r?.error && <span className="del"> failed</span>}</em>
       </div>
       {open && (
         <div className="detail">
@@ -126,6 +129,34 @@ const Step = memo(function Step({ t, r, live }: { t: ToolUse; r?: ToolResult; li
     </div>
   );
 });
+
+function AgentEvent({ d }: { d: any }) {
+  const ok = d.status === 'completed', fail = d.status === 'failed';
+  const head = <><Bot size={12} /> {d.taskKind === 'local_bash' ? 'Background task' : 'Agent'} <b style={{ fontWeight: 500, color: 'var(--t1)' }}>{d.description}</b> {ok ? 'finished' : fail ? 'failed' : 'was stopped'}
+    <span style={{ color: 'var(--t3)' }}> · {dur(d.duration_ms ?? 0)}{d.tool_uses ? ` · ${d.tool_uses} tool ${d.tool_uses === 1 ? 'use' : 'uses'}` : ''}</span></>;
+  const color = ok ? 'var(--ok)' : fail ? 'var(--err)' : 'var(--t3)';
+  if (!d.summary) return <div className="evt" style={{ color }}>{head}</div>;
+  return (
+    <details className="evt agent-evt" style={{ color }}>
+      <summary>{head}</summary>
+      <div className="agent-sum"><Markdown text={d.summary} /></div>
+    </details>
+  );
+}
+
+/** One sub-agent's own steps and text, for the agents panel. */
+export function AgentSteps({ msgs, parent, live }: { msgs: Msg[]; parent: string; live: boolean }) {
+  const { rows, results } = useMemo(() => buildRows(msgs, parent), [msgs, parent]);
+  const shown = rows.filter((r) => r.kind === 'text' || r.kind === 'steps').slice(-40);
+  if (!shown.length) return <div className="agent-empty">{live ? 'Starting…' : 'No steps recorded.'}</div>;
+  return (
+    <div className="agent-steps">
+      {shown.map((r, i) => r.kind === 'text'
+        ? <div key={r.key} className="agent-txt"><Markdown text={r.text} /></div>
+        : r.kind === 'steps' ? <div key={r.key} className="steps">{r.tools.map((t) => <Step key={t.id} t={t} r={results.get(t.id)} live={live && i === shown.length - 1} />)}</div> : null)}
+    </div>
+  );
+}
 
 // ---------- rows ----------
 const Gutter = ({ first }: { first: boolean }) => (first ? <div className="lg"><Sparkles size={13} /></div> : <div className="gut" />);
@@ -221,6 +252,7 @@ function EventRow({ d, chatId }: { d: any; chatId: string }) {
     case 'merge': return <div className="evt" style={{ color: d.state === 'merged' ? 'var(--ok)' : 'var(--err)' }}><GitMerge size={12} /> {d.text}{d.state === 'conflict' && <button className="btn sm" style={{ marginLeft: 6 }} onClick={() => api.post(`/merge/${d.itemId ?? ''}/agent`).catch(toastError)}>Ask agent to fix</button>}</div>;
     case 'goal': return <div className="evt"><Target size={12} /> Goal {d.state === 'met' ? 'met' : d.state === 'blocked' ? 'blocked' : `paused after ${d.runs} runs`}</div>;
     case 'compact': return <div className="evt">Context compacted{d.meta?.pre_tokens ? ` (${Math.round(d.meta.pre_tokens / 1000)}k tokens before)` : ''}</div>;
+    case 'agent': return <AgentEvent d={d} />;
     case 'limit_lifted': return <div className="evt" style={{ color: 'var(--ok)' }}><Check size={12} /> Usage limit lifted · you can continue</div>;
     default: return <div className="evt">{d.text ?? d.kind}</div>;
   }

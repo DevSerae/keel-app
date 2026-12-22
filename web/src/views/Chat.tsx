@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, Clock, GitCommitHorizontal, GitMerge, GitPullRequest, MoreHorizontal, PanelLeft, PanelRight, ScanSearch, Target, Wallet } from 'lucide-react';
+import { ArrowDown, ChevronDown, ChevronRight, Clock, GitCommitHorizontal, GitMerge, GitPullRequest, MoreHorizontal, PanelLeft, PanelRight, ScanSearch, Square, Target, Wallet } from 'lucide-react';
 import { api } from '../lib/api';
 import { loadChat, loadOlder, toast, toastError, ui, useStore } from '../lib/store';
 import { linkClick, navigate } from '../lib/router';
 import { cx, dur, modelName, until, usd } from '../lib/util';
 import type { Chat as ChatT } from '../lib/types';
-import { RowView, useRows } from '../components/Thread';
+import { AgentSteps, RowView, useRows } from '../components/Thread';
 import { PendingCards } from '../components/Cards';
 import { Composer } from '../components/Composer';
 import { UsageChip } from '../components/UsageMeter';
@@ -45,6 +45,54 @@ function Streaming({ chatId }: { chatId: string }) {
         </>
       )}
     </>
+  );
+}
+
+const secs = (ms: number) => { const t = Math.max(0, Math.round(ms / 1000)); return t < 60 ? `${t}s` : `${Math.floor(t / 60)}m ${String(t % 60).padStart(2, '0')}s`; };
+
+/** Agents this chat launched, live: background ones keep working after Claude's turn ends, so show them until they're done. */
+function AgentsPanel({ chatId }: { chatId: string }) {
+  const agents = useStore((s) => s.runs[chatId]?.agents);
+  const msgs = useStore((s) => s.msgs[chatId]);
+  const mainBusy = useStore((s) => { const r = s.runs[chatId]; return !!r && r.status !== 'idle'; });
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [, tick] = useState(0);
+  const working = (agents ?? []).filter((a) => a.status === 'running').length;
+  const noun = (agents ?? []).every((a) => a.kind === 'local_bash') ? ['background task', 'background tasks'] : ['agent', 'agents'];
+  useEffect(() => { if (!working) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [working]);
+  if (!working || !agents) return null;
+  const list = [...agents].sort((a, b) => a.started - b.started);
+  const stop = (id?: string) => api.post(id ? `/chats/${chatId}/agents/${id}/stop` : `/chats/${chatId}/agents/stop`).catch(toastError);
+  return (
+    <div className="agents">
+      <div className="agents-h">
+        <span className="spin" />
+        <b>{working} {working === 1 ? noun[0] : noun[1]} working</b>
+        <span className="agents-note">{mainBusy ? '' : `In the background · Claude picks up when ${working === 1 ? 'it finishes' : 'they finish'}`}</span>
+        {working > 1 && <button className="btn sm ghost" onClick={() => stop()}><Square size={9} fill="currentColor" /> Stop all</button>}
+      </div>
+      {list.map((a) => {
+        const run = a.status === 'running';
+        const isOpen = !!open[a.id];
+        return (
+          <div key={a.id} className={cx('agent', a.status)}>
+            <div className="agent-row" onClick={() => a.toolUseId && setOpen((o) => ({ ...o, [a.id]: !o[a.id] }))}>
+              {a.toolUseId ? (isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : <span style={{ width: 13 }} />}
+              <span className={cx('agent-dot', a.status)} />
+              <span className="agent-d" title={a.description}>{a.description}</span>
+              {a.kind === 'local_bash' ? <span className="agent-t">shell</span> : a.agentType && a.agentType !== 'general-purpose' && <span className="agent-t">{a.agentType}</span>}
+              <span className="agent-m">
+                {run ? secs(Date.now() - a.started) : a.status === 'completed' ? 'done' : a.status}
+                {a.toolUses > 0 && ` · ${a.toolUses} ${a.toolUses === 1 ? 'step' : 'steps'}`}
+              </span>
+              {run && <button className="btn sm ghost agent-x" title="Stop" onClick={(e) => { e.stopPropagation(); void stop(a.id); }}><Square size={9} fill="currentColor" /></button>}
+            </div>
+            {run && (a.summary || a.now) && <div className="agent-s">{a.summary || a.now}</div>}
+            {isOpen && a.toolUseId && <AgentSteps msgs={msgs ?? []} parent={a.toolUseId} live={run} />}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -165,6 +213,7 @@ export function ChatView({ id }: { id: string }) {
             {!rows.length && !busy && <div className="empty" style={{ marginTop: '18vh' }}>Start by describing what to build. <br /><span style={{ color: 'var(--t3)' }}>{modelName(chat.model)} · {chat.cwd}</span></div>}
             {shown.map((r, i) => <div className="rowv" key={r.key}><RowView row={r} results={results} chatId={id} live={busy && i >= shown.length - 3} busy={busy} /></div>)}
             <Streaming chatId={id} />
+            <AgentsPanel chatId={id} />
             <PendingCards chatId={id} />
           </div>
         </div>

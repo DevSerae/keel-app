@@ -178,6 +178,8 @@ api.post('/chats/:id/send', async (c) => {
   return c.json({ ok: true, result: r });
 });
 api.post('/chats/:id/interrupt', async (c) => { await runs.get(c.req.param('id'))?.interrupt(); return c.json({ ok: true }); });
+api.post('/chats/:id/agents/:taskId/stop', async (c) => c.json({ ok: !!(await runs.get(c.req.param('id'))?.stopTask(c.req.param('taskId'))) }));
+api.post('/chats/:id/agents/stop', async (c) => { await runs.get(c.req.param('id'))?.stopAllTasks(); return c.json({ ok: true }); });
 api.post('/chats/:id/stop', (c) => { const id = c.req.param('id'); runs.get(id)?.close(); return c.json({ ok: true }); });
 api.post('/chats/:id/resolve', async (c) => {
   const b = await body(c);
@@ -407,7 +409,7 @@ api.get('/plan-usage', async (c) => c.json(c.req.query('refresh') ? await refres
 // ---------- updates ----------
 api.get('/update', (c) => c.json(getUpdateStatus()));
 api.post('/update/check', async (c) => c.json(await checkForUpdate()));
-api.post('/update/apply', async (c) => c.json(await applyUpdate([...runs.runs.values()].filter((r) => r.busy).length)));
+api.post('/update/apply', async (c) => c.json(await applyUpdate([...runs.runs.values()].filter((r) => r.active).length)));
 api.get('/doctor', async (c) => c.json(await doctor()));
 api.get('/claude/files', (c) => c.json(cfgFiles(getProject(c.req.query('projectId'))?.path)));
 api.get('/claude/file', (c) => {

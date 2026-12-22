@@ -10,7 +10,12 @@ export type Msg = { id: number; chat_id: string; uuid: string | null; type: 'pro
 export type Pending = { id: string; kind: 'permission' | 'question' | 'plan'; toolName: string; input: any; title?: string; description?: string; suggestions?: any[]; at: number };
 export type Queued = { id: string; text: string; images?: unknown[]; at: number };
 export type RunStatus = 'idle' | 'running' | 'waiting' | 'limited';
-export type RunView = { status: RunStatus; activity: string; since: number; queue: Queued[]; pending: Pending[]; partial?: { ev: any; parent: string | null }[]; resetAt: number | null };
+export type AgentTask = {
+  id: string; toolUseId: string | null; description: string; kind: string; agentType: string | null;
+  background: boolean; status: 'running' | 'completed' | 'failed' | 'stopped'; started: number; ended: number | null;
+  toolUses: number; tokens: number; lastTool: string | null; summary: string | null; error: string | null; now: string | null;
+};
+export type RunView = { status: RunStatus; activity: string; since: number; queue: Queued[]; pending: Pending[]; partial?: { ev: any; parent: string | null }[]; resetAt: number | null; agents?: AgentTask[] };
 export type Task = { id: string; chat_id: string; title: string; status: string; notes: string; sort: number; updated: number };
 export type Notification = { id: string; title: string; body: string | null; chat_id: string | null; level: string; read: number; at: number };
 export type SecretReq = { id: string; chatId: string; name: string; reason: string; target: 'env' | 'store'; envPath?: string; at: number };

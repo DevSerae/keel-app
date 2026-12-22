@@ -203,6 +203,7 @@ function onEvent(e: any) {
     case 'status': set((s) => ({ runs: { ...s.runs, [e.chatId]: { ...(s.runs[e.chatId] ?? { queue: [], pending: [] }), status: e.status, activity: e.activity, since: e.since, resetAt: e.resetAt ?? s.runs[e.chatId]?.resetAt ?? null } as RunView } })); return;
     case 'queue': set((s) => ({ runs: { ...s.runs, [e.chatId]: { ...(s.runs[e.chatId] ?? { status: 'idle', activity: '', since: 0, pending: [], resetAt: null }), queue: e.queue } as RunView } })); return;
     case 'pending': set((s) => { const r = s.runs[e.chatId] ?? { status: 'waiting', activity: '', since: Date.now(), queue: [], pending: [], resetAt: null }; return { runs: { ...s.runs, [e.chatId]: { ...r, pending: [...r.pending.filter((p) => p.id !== e.req.id), e.req] } } }; }); return;
+    case 'agents': set((s) => ({ runs: { ...s.runs, [e.chatId]: { ...(s.runs[e.chatId] ?? { status: 'idle', activity: '', since: 0, queue: [], pending: [], resetAt: null }), agents: e.agents } as RunView } })); return;
     case 'pending_done': set((s) => { const r = s.runs[e.chatId]; return r ? { runs: { ...s.runs, [e.chatId]: { ...r, pending: r.pending.filter((p) => p.id !== e.id) } } } : {}; }); return;
     case 'tasks': void api.get(`/chats/${e.chatId}/tasks`).then((t) => set((s) => ({ tasks: { ...s.tasks, [e.chatId]: t } }))); return;
     case 'error': toast({ title: 'Run error', body: String(e.error).slice(0, 300), level: 'error', chatId: e.chatId }, 8000); return;
@@ -268,9 +269,11 @@ function chime() {
 }
 
 // ---------- derived ----------
+/** Agents the chat launched that are still working (background agents outlive the turn that started them). */
+export function agentsWorking(r?: RunView) { let n = 0; for (const a of r?.agents ?? []) if (a.status === 'running') n++; return n; }
 export function chatStatus(c: Chat, r?: RunView) {
   if (r?.pending?.length || r?.status === 'waiting') return 'wait';
-  if (r?.status === 'running') return 'run';
+  if (r?.status === 'running' || agentsWorking(r)) return 'run';
   if (r?.status === 'limited') return 'lim';
   if (c.last_error) return 'err';
   if (c.unread) return 'unread';

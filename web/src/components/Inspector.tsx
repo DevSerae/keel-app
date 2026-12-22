@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Circle, CircleDot, History, RotateCcw, X } from 'lucide-react';
 import { api, qs } from '../lib/api';
-import { chatStatus, toastError, ui, useStore, type Inspector as Tab } from '../lib/store';
+import { agentsWorking, chatStatus, toastError, ui, useStore, type Inspector as Tab } from '../lib/store';
 import { linkClick } from '../lib/router';
 import { ago, cx, kfmt, modelName, until, usd } from '../lib/util';
 import type { Chat, FileDiff } from '../lib/types';
@@ -44,7 +44,7 @@ function Overview({ chat, subs, compare }: { chat: Chat; subs: Chat[]; compare: 
     <>
       <div className="blk">
         <h4>Session</h4>
-        <div className="kv"><span>Status</span><b>{run?.status ?? 'idle'}{run?.activity && run.status === 'running' ? ` · ${run.activity}` : ''}</b></div>
+        <div className="kv"><span>Status</span><b>{run?.status ?? 'idle'}{run?.activity && run.status === 'running' ? ` · ${run.activity}` : ''}{agentsWorking(run) ? ` · ${agentsWorking(run)} ${agentsWorking(run) === 1 ? 'agent' : 'agents'} working` : ''}</b></div>
         <div className="kv"><span>Model</span><b>{modelName(chat.model)} · {chat.effort ?? 'default'}</b></div>
         <div className="kv"><span>Directory</span><b className="mono" title={chat.cwd}>{chat.cwd.split('/').slice(-2).join('/')}</b></div>
         {chat.branch && <div className="kv"><span>Branch</span><b className="mono">{chat.branch}{chat.worktree ? ' (worktree)' : ''}</b></div>}

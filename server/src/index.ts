@@ -25,7 +25,7 @@ runs.onTurn((run) => {
   const c = getChat(run.chat.id);
   if (!c?.task_id) return;
   const t = getBoardTask(c.task_id);
-  if (t?.status === 'running' && !run.busy) updateBoard(t.id, { status: 'review' });
+  if (t?.status === 'running' && !run.active) updateBoard(t.id, { status: 'review' });
 });
 
 startTicker();

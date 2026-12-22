@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, getChat, getProject, now, uid, type ChatRow, type ProjectRow } from './db';
 import { bus } from './bus';
-import { getSettings } from './settings';
+import { getSettings, isPermissionMode } from './settings';
 import { createWorktree, isRepo, removeWorktree } from './git';
 import { runs } from './runs';
 import { resolveModel } from './models';
@@ -29,7 +29,7 @@ export async function createChat(o: NewChat): Promise<ChatRow> {
   const t = now();
   db.query(`INSERT INTO chats (id, project_id, parent_id, group_id, kind, title, cwd, branch, base_branch, worktree, model, effort, mode, compare_id, task_id, goal, created, updated)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, project?.id ?? null, o.parentId ?? null, o.groupId ?? null, o.kind ?? 'chat', o.title ?? 'New chat', cwd,
-    branch, base, wt, resolveModel(o.model ?? s.defaultModel), o.effort ?? s.defaultEffort, o.mode ?? s.defaultMode, o.compareId ?? null, o.taskId ?? null, o.goal ?? null, t, t);
+    branch, base, wt, resolveModel(o.model ?? s.defaultModel), o.effort ?? s.defaultEffort, isPermissionMode(o.mode) ? o.mode : s.defaultMode, o.compareId ?? null, o.taskId ?? null, o.goal ?? null, t, t);
   if (project) db.query('UPDATE projects SET opened = ? WHERE id = ?').run(t, project.id);
   const c = getChat(id)!;
   bus.emit({ t: 'chat', chat: c });

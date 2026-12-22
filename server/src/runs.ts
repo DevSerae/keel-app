@@ -5,7 +5,7 @@ import {
 } from '@anthropic-ai/claude-agent-sdk';
 import { db, getChat, getProject, kvGet, kvSet, now, uid, type ChatRow, type ProjectRow } from './db';
 import { bus } from './bus';
-import { getSettings } from './settings';
+import { getSettings, isPermissionMode } from './settings';
 import { snapshot, statBetween } from './checkpoints';
 import { buildTools } from './tools';
 import { notify } from './notifications';
@@ -185,11 +185,13 @@ export class Run {
             db.query('UPDATE chats SET session_id = ? WHERE id = ?').run(sm.session_id, chatId);
             this.chat.session_id = sm.session_id;
           }
+          this.syncMode(sm.permissionMode);
           kvSet('claude:init', { model: sm.model, tools: sm.tools, mcp: sm.mcp_servers, commands: sm.slash_commands, agents: sm.agents, skills: sm.skills, version: sm.claude_code_version, at: now() });
         } else if (sm.subtype === 'compact_boundary') {
           insertMessage(chatId, 'event', { kind: 'compact', meta: sm.compact_metadata });
         } else if (sm.subtype === 'task_notification' || sm.subtype === 'status') {
           if (sm.status) this.setActivity(String(sm.status));
+          if (sm.subtype === 'status') this.syncMode(sm.permissionMode);
         }
         return;
       }
@@ -323,6 +325,14 @@ export class Run {
     try { await this.q.interrupt(); } catch { /* not running */ }
   }
   async setMode(mode: PermissionMode) { await this.q.setPermissionMode(mode); }
+
+  /** Claude Code can change the mode itself (leaving plan mode, falling back from Auto). Keep the chat in step. */
+  private syncMode(mode: unknown) {
+    if (!isPermissionMode(mode) || mode === this.chat.mode) return;
+    db.query('UPDATE chats SET mode = ? WHERE id = ?').run(mode, this.chat.id);
+    this.chat.mode = mode;
+    const c = getChat(this.chat.id); if (c) bus.emit({ t: 'chat', chat: c });
+  }
   async setModel(model: string) { await this.q.setModel(model); }
   async setEffort(effort: string) { try { await (this.q as any).applyFlagSettings({ effortLevel: effort }); } catch { /* older CLI */ } }
   async models() { return this.q.supportedModels(); }
@@ -351,8 +361,8 @@ export class Run {
     } else {
       const updates: PermissionUpdate[] = [];
       if (d.always && p.suggestions?.length) updates.push(...p.suggestions);
-      if (d.mode) updates.push({ type: 'setMode', mode: d.mode, destination: 'session' });
-      if (d.mode) db.query('UPDATE chats SET mode = ? WHERE id = ?').run(d.mode, this.chat.id);
+      if (d.mode && isPermissionMode(d.mode)) updates.push({ type: 'setMode', mode: d.mode, destination: 'session' });
+      if (d.mode && isPermissionMode(d.mode)) this.syncMode(d.mode);
       p.resolve({ behavior: 'allow', updatedInput: d.input ?? p.input, ...(updates.length ? { updatedPermissions: updates } : {}) });
     }
     if (!this.pending.size) this.setStatus('running', 'Working');

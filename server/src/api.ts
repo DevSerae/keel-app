@@ -5,7 +5,7 @@ import { config } from './config';
 import { db, getChat, getProject, kvGet, kvSet, now, patch, uid } from './db';
 import { bus } from './bus';
 import { checkPassword, makeSession, COOKIE } from './auth';
-import { getSettings, saveSettings } from './settings';
+import { getSettings, isPermissionMode, saveSettings } from './settings';
 import { runs, sendToChat, insertMessage, type Attachment } from './runs';
 import { createChat, deleteChat, emitChat, listChats, messagesOf, autoTitle, CHAT_FIELDS } from './chats';
 import { listProjects, addProject, updateProject, removeProject } from './projects';
@@ -121,10 +121,14 @@ api.patch('/chats/:id', async (c) => {
   const b = await body(c);
   chatOr404(id);
   if (typeof b.model === 'string') b.model = resolveModel(b.model);
-  patch('chats', id, { ...b, updated: undefined }, CHAT_FIELDS);
+  if (b.mode !== undefined && !isPermissionMode(b.mode)) return c.json({ error: 'Unknown permission mode' }, 400);
   const r = runs.get(id);
+  if (r && b.mode) {
+    try { await r.setMode(b.mode); }
+    catch (e) { return c.json({ error: `Claude Code didn't switch mode: ${(e as Error).message}` }, 409); }
+  }
+  patch('chats', id, { ...b, updated: undefined }, CHAT_FIELDS);
   if (r) {
-    if (b.mode) await r.setMode(b.mode).catch(() => {});
     if (b.model) await r.setModel(b.model).catch(() => {});
     if (b.effort) await r.setEffort(b.effort).catch(() => {});
     if ('budget_usd' in b || 'goal' in b) runs.restart(id);

@@ -99,8 +99,9 @@ function PlanCard({ chatId, p }: { chatId: string; p: Pending }) {
         </div>
       ) : (
         <div className="acts">
-          <button className="btn p sm" onClick={() => resolve(chatId, p.id, { behavior: 'allow', mode: 'acceptEdits' })}><Check size={12} /> Approve · auto-edit</button>
-          <button className="btn sm" onClick={() => resolve(chatId, p.id, { behavior: 'allow', mode: 'default' })}>Approve · ask for edits</button>
+          <button className="btn p sm" onClick={() => resolve(chatId, p.id, { behavior: 'allow', mode: 'acceptEdits' })}><Check size={12} /> Approve · Accept edits</button>
+          <button className="btn sm" onClick={() => resolve(chatId, p.id, { behavior: 'allow', mode: 'auto' })}>Approve · Auto mode</button>
+          <button className="btn sm" onClick={() => resolve(chatId, p.id, { behavior: 'allow', mode: 'default' })}>Approve · Manual</button>
           <button className="btn sm ghost" onClick={() => setFb('')}>Keep planning</button>
         </div>
       )}

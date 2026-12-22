@@ -8,11 +8,15 @@ import { Field, Modal, Toggle } from './ui';
 import { ModelOptions } from './ModelOptions';
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Claude Code's permission modes, with its names, in its Shift+Tab order.
+// 'default' is the SDK's name for what Claude Code calls Manual.
 export const MODES = [
-  { v: 'default', l: 'Ask', d: 'Ask before edits and commands' },
-  { v: 'acceptEdits', l: 'Auto-edit', d: 'Edit files freely, ask for commands' },
-  { v: 'plan', l: 'Plan', d: 'Read-only until you approve a plan' },
-  { v: 'bypassPermissions', l: 'Full auto', d: 'Never ask (trusted projects only)' },
+  { v: 'default', l: 'Manual', d: 'Asks before file edits and commands' },
+  { v: 'acceptEdits', l: 'Accept edits', d: 'Edits files without asking, asks before commands' },
+  { v: 'plan', l: 'Plan mode', d: 'Read-only: explores and proposes a plan for you to approve' },
+  { v: 'auto', l: 'Auto mode', d: 'A safety check approves safe actions and asks or refuses risky ones' },
+  { v: 'bypassPermissions', l: 'Bypass Permissions', d: 'Never asks. Only for sandboxed or fully trusted projects' },
+  { v: 'dontAsk', l: "Don't Ask", d: 'Never asks: anything not already allowed is refused' },
 ];
 
 export function NewChat({ onClose, initialPrompt = '' }: { onClose: () => void; initialPrompt?: string }) {

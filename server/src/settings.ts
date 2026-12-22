@@ -4,7 +4,7 @@ import { config } from './config';
 export type Settings = {
   defaultModel: string;
   defaultEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  defaultMode: 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions' | 'auto';
+  defaultMode: PermissionModeName;
   /** Model for titles, commit messages, spec breakdown. */
   utilityModel: string;
   reviewModel: string;
@@ -59,11 +59,18 @@ const merge = (a: any, b: any): any => {
   return out;
 };
 
+/** Claude Code's permission modes, in its own order (Shift+Tab cycle, then Don't Ask).
+ *  'default' is what Claude Code calls Manual. */
+export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk'] as const;
+export type PermissionModeName = (typeof PERMISSION_MODES)[number];
+export const isPermissionMode = (v: unknown): v is PermissionModeName => typeof v === 'string' && (PERMISSION_MODES as readonly string[]).includes(v);
+
 let cache: Settings | null = null;
 export function getSettings(): Settings {
   return (cache ??= merge(DEFAULTS, kvGet<Partial<Settings>>('settings') ?? {}));
 }
 export function saveSettings(p: Partial<Settings>) {
+  if (p.defaultMode !== undefined && !isPermissionMode(p.defaultMode)) throw new Error('Unknown permission mode');
   const pr = p.profile;
   if (pr?.avatar && (pr.avatar.length > 400_000 || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(pr.avatar))) throw new Error('Avatar must be an image under ~300 KB');
   if (pr?.text && [...pr.text].length > 3) throw new Error('Avatar text: up to 3 characters');
